@@ -198,6 +198,12 @@ export const api = {
       body: JSON.stringify({ playerId, date }),
     }),
 
+  clearAttendanceForDate: (date: string) =>
+    request<{ deletedCount: number }>('/api/attendance/date', {
+      method: 'DELETE',
+      body: JSON.stringify({ date }),
+    }),
+
   getBackups: () => request<{ backups: BackupEntry[] }>('/api/backups'),
 
   runBackup: () =>

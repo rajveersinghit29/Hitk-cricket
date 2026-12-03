@@ -102,6 +102,10 @@ const deleteEntrySchema = z.object({
   date: z.string().regex(DATE_REGEX),
 });
 
+const deleteAttendanceDateSchema = z.object({
+  date: z.string().regex(DATE_REGEX),
+});
+
 export function createApp(db: DatabaseContext, sessionSecret: string) {
   const app = express();
   app.disable('x-powered-by');
@@ -933,6 +937,25 @@ export function createApp(db: DatabaseContext, sessionSecret: string) {
 
       await persistSideEffects();
       res.json({ deleted: result.rowsAffected > 0 });
+    })
+  );
+
+  app.delete(
+    '/api/attendance/date',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const parsed = deleteAttendanceDateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid date' });
+        return;
+      }
+
+      const result = await runTransaction(db, async (tx) =>
+        execWrite(tx, 'DELETE FROM AttendanceLogs WHERE date = ?', [parsed.data.date])
+      );
+
+      await persistSideEffects();
+      res.json({ deletedCount: result.rowsAffected });
     })
   );
 

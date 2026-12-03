@@ -137,7 +137,7 @@ test('libSQL ACID schema, auth, atomic attendance, safe delete, and Excel export
           { playerId: createdPlayer.id, date: '2026-12-03', status: 'Excused', notes: 'Exam' },
         ],
         sessionMeta: {
-          date: '2026-12-03',
+          date: '2026-12-02',
           title: 'Evening Turf Drill',
           session_type: 'Net Practice',
           venue: 'HITK Main Cricket Ground',
@@ -186,7 +186,46 @@ test('libSQL ACID schema, auth, atomic attendance, safe delete, and Excel export
     ).json()) as { logs: Array<{ date: string }> };
     assert.equal(afterRollback.logs.length, 3);
 
-    // 7. Delete player with history -> soft_deleted, preserves historical attendance logs
+    const clearUnauthenticated = await fetch(`${ctx.baseUrl}/api/attendance/date`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-02' }),
+    });
+    assert.equal(clearUnauthenticated.status, 401);
+
+    const clearRes = await fetch(`${ctx.baseUrl}/api/attendance/date`, {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ date: '2026-12-02' }),
+    });
+    assert.equal(clearRes.status, 200);
+    const clearBody = (await clearRes.json()) as { deletedCount: number };
+    assert.equal(clearBody.deletedCount, 1);
+
+    const clearedDateRes = await fetch(`${ctx.baseUrl}/api/attendance?date=2026-12-02`);
+    const clearedDate = (await clearedDateRes.json()) as {
+      sessionMeta: { title: string } | null;
+      roster: Array<{ id: number; status: string | null }>;
+    };
+    assert.equal(clearedDate.sessionMeta?.title, 'Evening Turf Drill');
+    assert.equal(clearedDate.roster.find((r) => r.id === createdPlayer.id)?.status, null);
+
+    const afterClearHeat = (await (
+      await fetch(`${ctx.baseUrl}/api/players/${createdPlayer.id}/heatmap`)
+    ).json()) as {
+      stats: { presentCount: number; excusedCount: number; currentStreak: number; maxStreak: number };
+      logs: Array<{ date: string }>;
+    };
+    assert.equal(afterClearHeat.stats.presentCount, 1);
+    assert.equal(afterClearHeat.stats.excusedCount, 1);
+    assert.equal(afterClearHeat.stats.currentStreak, 1);
+    assert.equal(afterClearHeat.stats.maxStreak, 1);
+    assert.equal(afterClearHeat.logs.length, 2);
+
+    // 7. Delete player with history -> soft_deleted, preserves remaining attendance logs
     const delRes = await fetch(`${ctx.baseUrl}/api/players/${createdPlayer.id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
@@ -197,9 +236,9 @@ test('libSQL ACID schema, auth, atomic attendance, safe delete, and Excel export
       preservedLogsCount: number;
     };
     assert.equal(delBody.action, 'soft_deleted');
-    assert.equal(delBody.preservedLogsCount, 3);
+    assert.equal(delBody.preservedLogsCount, 2);
 
-    const dateRes = await fetch(`${ctx.baseUrl}/api/attendance?date=2026-12-02`);
+    const dateRes = await fetch(`${ctx.baseUrl}/api/attendance?date=2026-12-01`);
     const dateJson = (await dateRes.json()) as {
       roster: Array<{ id: number; status: string }>;
     };
@@ -229,5 +268,28 @@ test('libSQL ACID schema, auth, atomic attendance, safe delete, and Excel export
     fs.rmSync(tmpDir, { recursive: true, force: true });
   } finally {
     await ctx.close();
+  }
+});
+
+test('seeds the roster when admins already exist', async () => {
+  process.env.HITK_ADMIN_PIN = TEST_PIN;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hitk-seed-test-'));
+  const db = await createDatabase(path.join(tmpDir, 'test.db'));
+  try {
+    await db.client.execute(
+      'INSERT INTO Admins (name, role, pin_hash) VALUES (?, ?, ?)',
+      ['Existing admin', 'Coach', 'existing-hash']
+    );
+
+    assert.equal(await seedDatabaseIfEmpty(db), true);
+
+    const admins = await db.client.execute('SELECT COUNT(*) AS count FROM Admins');
+    const players = await db.client.execute('SELECT COUNT(*) AS count FROM Players');
+    assert.equal(Number(admins.rows[0].count), 1);
+    assert.equal(Number(players.rows[0].count), 43);
+    assert.equal(await seedDatabaseIfEmpty(db), false);
+  } finally {
+    db.client.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

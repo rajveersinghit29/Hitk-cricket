@@ -51,6 +51,7 @@ export function AttendanceBoard({
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [clearDateDialogOpen, setClearDateDialogOpen] = useState(false);
 
   const [roster, setRoster] = useState<RosterAttendanceRow[]>([]);
   const [recentDates, setRecentDates] = useState<RecentSessionSummary[]>([]);
@@ -193,6 +194,32 @@ export function AttendanceBoard({
         }
         return next;
       });
+      const entriesByKey = new Map(
+        entries.map((item) => [`${item.playerId}:${item.date}`, item])
+      );
+      setRoster((prev) =>
+        prev.map((row) => {
+          const entry = entriesByKey.get(`${row.id}:${selectedDate}`);
+          return entry
+            ? {
+                ...row,
+                status: entry.status,
+                notes: entry.notes ?? null,
+                marked_by: admin.name,
+              }
+            : row;
+        })
+      );
+      setMatrixMap((prev) => {
+        const next = new Map(prev);
+        for (const item of entries) {
+          if (matrixDates.includes(item.date)) {
+            next.set(`${item.playerId}:${item.date}`, item.status);
+          }
+        }
+        return next;
+      });
+      if (includeSessionMeta) setMetaDirty(false);
       onDataMutated();
       return true;
     } catch (err) {
@@ -217,38 +244,29 @@ export function AttendanceBoard({
     }
   };
 
-  const handleSingleMark = async (
+  const stageMarks = (entries: PendingDraftMark[]) => {
+    setPendingDrafts((prev) => {
+      const next = { ...prev };
+      for (const item of entries) {
+        next[`${item.playerId}:${item.date}`] = item;
+      }
+      return next;
+    });
+  };
+
+  const handleSingleMark = (
     row: RosterAttendanceRow,
     status: AttendanceStatus,
     notesOverride?: string | null
   ) => {
     const notes = notesOverride !== undefined ? notesOverride : row.notes;
-    setRoster((prev) =>
-      prev.map((r) =>
-        r.id === row.id
-          ? {
-              ...r,
-              status,
-              notes: notes ?? null,
-              marked_by: admin?.name ?? r.marked_by,
-            }
-          : r
-      )
-    );
-
-    const ok = await commitMarks(
-      [{ playerId: row.id, date: selectedDate, status, notes }],
-      true
-    );
-    if (ok) {
-      setMetaDirty(false);
-      showToast('Attendance saved successfully', 'success', `${row.name} marked ${status}`);
-      void loadSessionData();
-    }
+    stageMarks([{ playerId: row.id, date: selectedDate, status, notes }]);
   };
 
-  const handleMarkAllUnmarkedPresent = async () => {
-    const targets = filteredRoster.filter((r) => !r.status);
+  const handleMarkAllUnmarkedPresent = () => {
+    const targets = filteredRoster.filter(
+      (row) => !(pendingDrafts[`${row.id}:${selectedDate}`]?.status ?? row.status)
+    );
     if (targets.length === 0) {
       showToast('All visible players already have a status for this date', 'info');
       return;
@@ -260,16 +278,26 @@ export function AttendanceBoard({
       notes: r.notes,
     }));
 
-    const ok = await commitMarks(entries, true);
-    if (ok) {
-      setMetaDirty(false);
-      showToast(
-        'Attendance saved successfully',
-        'success',
-        `Marked ${entries.length} players Present for ${selectedDate}`
-      );
-      void loadSessionData();
+    stageMarks(entries);
+    showToast('Attendance staged', 'info', `Marked ${entries.length} unmarked players Present`);
+  };
+
+  const handleMarkAllPresent = () => {
+    const targets = roster.filter((row) => !row.is_archived && !row.deleted_at);
+    if (targets.length === 0) {
+      showToast('No active players to mark Present', 'info');
+      return;
     }
+
+    stageMarks(
+      targets.map((row) => ({
+        playerId: row.id,
+        date: selectedDate,
+        status: 'Present',
+        notes: row.notes,
+      }))
+    );
+    showToast('Attendance staged', 'info', `Marked ${targets.length} active players Present`);
   };
 
   const handleSaveSessionMeta = async () => {
@@ -298,7 +326,41 @@ export function AttendanceBoard({
     }
   };
 
-  const handleMatrixCellClick = async (player: Player, date: string) => {
+  const handleClearSelectedDate = async () => {
+    if (!admin) {
+      setClearDateDialogOpen(false);
+      onRequireAuth();
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const { deletedCount } = await api.clearAttendanceForDate(selectedDate);
+      setPendingDrafts((prev) =>
+        Object.fromEntries(
+          Object.entries(prev).filter(([key]) => !key.endsWith(`:${selectedDate}`))
+        )
+      );
+      setClearDateDialogOpen(false);
+      showToast(
+        'Attendance cleared',
+        'success',
+        `${deletedCount} ${deletedCount === 1 ? 'record' : 'records'} removed for ${selectedDate}`
+      );
+      onDataMutated();
+      if (viewMode === 'session') void loadSessionData();
+      else void loadMatrixData();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireAuth();
+      }
+      showToast(err instanceof Error ? err.message : 'Failed to clear attendance', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMatrixCellClick = (player: Player, date: string) => {
     const key = `${player.id}:${date}`;
     const current = pendingDrafts[key]?.status ?? matrixMap.get(key) ?? null;
     const nextStatus: AttendanceStatus =
@@ -310,26 +372,30 @@ export function AttendanceBoard({
             ? 'Excused'
             : 'Present';
 
-    setMatrixMap((prev) => {
-      const copy = new Map(prev);
-      copy.set(key, nextStatus);
-      return copy;
+    const savedStatus = matrixMap.get(key) ?? null;
+    setPendingDrafts((prev) => {
+      const next = { ...prev };
+      if (nextStatus === savedStatus) {
+        delete next[key];
+      } else {
+        next[key] = {
+          playerId: player.id,
+          date,
+          status: nextStatus,
+          notes: prev[key]?.notes,
+        };
+      }
+      return next;
     });
-
-    const ok = await commitMarks([{ playerId: player.id, date, status: nextStatus }], false);
-    if (ok) {
-      showToast('Attendance saved successfully', 'success', `${player.name} (${date}): ${nextStatus}`);
-    }
   };
 
   const handleSyncPendingDrafts = async () => {
     const list = Object.values(pendingDrafts);
     if (list.length === 0) return;
-    const ok = await commitMarks(list, false);
+    const includeSessionMeta = viewMode === 'session';
+    const ok = await commitMarks(list, includeSessionMeta);
     if (ok) {
-      showToast('Attendance saved successfully', 'success', `Synced ${list.length} staged marks to SQLite.`);
-      if (viewMode === 'session') void loadSessionData();
-      else void loadMatrixData();
+      showToast('Attendance submitted', 'success', `Saved ${list.length} attendance changes.`);
     }
   };
 
@@ -378,10 +444,10 @@ export function AttendanceBoard({
         <div className="rounded-[4px] border border-[#C6972C] bg-[#FDF7E7] dark:bg-[#2B2312] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <p className="text-sm font-bold text-[#785912] dark:text-amber-200">
-              {pendingCount} staged attendance {pendingCount === 1 ? 'entry' : 'entries'} preserved locally
+              {pendingCount} attendance {pendingCount === 1 ? 'change' : 'changes'} ready to submit
             </p>
             <p className="text-xs text-[#92400E] dark:text-amber-400">
-              Selections are stored in browser storage so no work is lost. Sync to SQLite when ready.
+              Changes are saved in this browser and will reach the database when submitted.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -396,9 +462,9 @@ export function AttendanceBoard({
               type="button"
               onClick={handleSyncPendingDrafts}
               disabled={saving}
-              className="rounded-[3px] bg-[#92400E] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#78350F] cursor-pointer"
+              className="rounded-[3px] bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#143326] disabled:opacity-50 cursor-pointer"
             >
-              Sync Now
+              {saving ? 'Submitting...' : 'Submit Changes'}
             </button>
           </div>
         </div>
@@ -477,15 +543,40 @@ export function AttendanceBoard({
               className="flex-1 sm:flex-none sm:w-56 rounded-[3px] border border-[#C8C3B6] dark:border-[#3A433D] bg-[#F5F3EE] dark:bg-[#141715] px-3 py-1.5 text-sm focus:outline-none focus:border-[#1B4332]"
             />
 
+            <button
+              type="button"
+              onClick={() => {
+                if (!admin) {
+                  onRequireAuth();
+                  return;
+                }
+                setClearDateDialogOpen(true);
+              }}
+              disabled={saving}
+              className="rounded-[3px] border border-[#DDA8A8] px-3 py-1.5 text-xs font-semibold text-[#991B1B] dark:text-red-300 hover:bg-[#FDF2F2] dark:hover:bg-[#2C1818] disabled:opacity-50 cursor-pointer"
+            >
+              Clear Attendance
+            </button>
+
             {viewMode === 'session' && (
-              <button
-                type="button"
-                onClick={handleMarkAllUnmarkedPresent}
-                disabled={saving}
-                className="rounded-[3px] bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-[#FCFBF7] hover:bg-[#143326] disabled:opacity-50 cursor-pointer"
-              >
-                Mark Remaining Present
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleMarkAllPresent}
+                  disabled={saving}
+                  className="rounded-[3px] bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-[#FCFBF7] hover:bg-[#143326] disabled:opacity-50 cursor-pointer"
+                >
+                  Mark All Present
+                </button>
+                <button
+                  type="button"
+                  onClick={handleMarkAllUnmarkedPresent}
+                  disabled={saving}
+                  className="rounded-[3px] border border-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-[#1B4332] dark:text-emerald-300 hover:bg-[#EEF5F0] dark:hover:bg-[#17281F] disabled:opacity-50 cursor-pointer"
+                >
+                  Mark Remaining Present
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -792,6 +883,50 @@ export function AttendanceBoard({
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {clearDateDialogOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141715]/55 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-attendance-title"
+        >
+          <div className="w-full max-w-md rounded-[4px] border border-[#C93B3B] bg-[#FCFBF7] dark:bg-[#1B201D] p-5">
+            <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#991B1B] dark:text-red-400">
+              Clear one day
+            </p>
+            <h3
+              id="clear-attendance-title"
+              className="mt-1 text-base font-bold text-[#1A231E] dark:text-[#EAE7DF]"
+            >
+              Clear attendance for {selectedDate}?
+            </h3>
+            <p className="mt-1.5 text-xs text-[#4D5851] dark:text-stone-400 leading-relaxed">
+              This removes all saved attendance marks and notes for this date and discards unsynced
+              drafts for this date. Players and session details will remain unchanged.
+            </p>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setClearDateDialogOpen(false)}
+                disabled={saving}
+                className="rounded-[3px] border border-[#C8C3B6] dark:border-[#3A433D] px-3.5 py-1.5 text-sm font-medium text-[#4D5851] dark:text-stone-300 hover:bg-[#EFECE4] disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleClearSelectedDate()}
+                disabled={saving}
+                className="rounded-[3px] bg-[#991B1B] px-4 py-1.5 text-sm font-semibold text-white hover:bg-[#7F1D1D] disabled:opacity-50 cursor-pointer"
+              >
+                {saving ? 'Clearing...' : 'Confirm Clear'}
+              </button>
+            </div>
           </div>
         </div>
       )}

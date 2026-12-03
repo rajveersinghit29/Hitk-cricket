@@ -94,41 +94,47 @@ export async function seedDatabaseIfEmpty(db: DatabaseContext): Promise<boolean>
     'SELECT COUNT(*) AS count FROM Players'
   );
 
-  if ((adminCountRow?.count ?? 0) > 0 || (playerCountRow?.count ?? 0) > 0) {
+  const seedAdmins = (adminCountRow?.count ?? 0) === 0;
+  const seedPlayers = (playerCountRow?.count ?? 0) === 0;
+  if (!seedAdmins && !seedPlayers) {
     return false;
   }
 
   await runTransaction(db, async (tx) => {
-    const { pin, generated } = resolveInitialAdminPin();
-    const pinHash = hashPin(pin);
-    if (generated) {
-      console.warn(
-        `[HITK Cricket Tracker] HITK_ADMIN_PIN was not set in env; generated one-time setup PIN: ${pin}`
-      );
+    if (seedAdmins) {
+      const { pin, generated } = resolveInitialAdminPin();
+      const pinHash = hashPin(pin);
+      if (generated) {
+        console.warn(
+          `[HITK Cricket Tracker] HITK_ADMIN_PIN was not set in env; generated one-time setup PIN: ${pin}`
+        );
+      }
+
+      for (const admin of SEED_ADMINS) {
+        await execWrite(
+          tx,
+          'INSERT INTO Admins (name, role, pin_hash) VALUES (?, ?, ?)',
+          [admin.name, admin.role, pinHash]
+        );
+      }
     }
 
-    for (const admin of SEED_ADMINS) {
-      await execWrite(
-        tx,
-        'INSERT INTO Admins (name, role, pin_hash) VALUES (?, ?, ?)',
-        [admin.name, admin.role, pinHash]
-      );
-    }
-
-    for (const player of SEED_PLAYERS) {
-      await execWrite(
-        tx,
-        `INSERT INTO Players (roll_number, name, position_role, department, year, team_wing)
+    if (seedPlayers) {
+      for (const player of SEED_PLAYERS) {
+        await execWrite(
+          tx,
+          `INSERT INTO Players (roll_number, name, position_role, department, year, team_wing)
          VALUES (?, ?, ?, ?, ?, ?)`,
-        [
-          player.roll_number,
-          player.name,
-          player.position_role,
-          player.department,
-          player.year,
-          player.team_wing,
-        ]
-      );
+          [
+            player.roll_number,
+            player.name,
+            player.position_role,
+            player.department,
+            player.year,
+            player.team_wing,
+          ]
+        );
+      }
     }
   });
 
