@@ -1,0 +1,28 @@
+{
+  "name": "hitk-sports-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Attendance & Activity Register for Heritage Institute of Technology, Kolkata Cricket Club",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c blue,emerald \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "vercel-build": "npm --prefix server run build && npm --prefix client run build",
+    "start": "NODE_ENV=production npm --prefix server run start",
+    "test": "npm --prefix server run test"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.15.15",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "helmet": "^8.1.0",
+    "xlsx": "^0.18.5",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

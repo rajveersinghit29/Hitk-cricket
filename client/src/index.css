@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  .dark {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-[#F5F3EE] text-[#1A231E] dark:bg-[#141715] dark:text-[#EAE7DF];
+  }
+
+  .font-mono {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  height: 7px;
+  width: 7px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  @apply bg-[#EBE8DF] dark:bg-[#1D221F];
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  @apply bg-[#C8C3B6] dark:bg-[#38423B];
+}

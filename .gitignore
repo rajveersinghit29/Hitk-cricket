@@ -1,0 +1,22 @@
+# Dependencies & Builds
+node_modules/
+dist/
+client/dist/
+server/dist/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+server/data/.session_secret
+
+# Database, Backups & Generated Exports
+server/data/*.db
+server/data/*.db-shm
+server/data/*.db-wal
+server/data/backups/
+server/data/exports/
+
+# OS & Logs
+.DS_Store
+*.log
