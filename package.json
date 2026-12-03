@@ -7,6 +7,10 @@
     "server",
     "client"
   ],
+  "allowScripts": {
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true
+  },
   "scripts": {
     "dev": "concurrently -n API,WEB -c blue,emerald \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
     "build": "npm --prefix server run build && npm --prefix client run build",
