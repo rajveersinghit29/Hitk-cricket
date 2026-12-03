@@ -164,6 +164,7 @@ export const api = {
       status: AttendanceStatus;
       notes?: string | null;
     }>;
+    clearDates?: string[];
     sessionMeta?: {
       date: string;
       title: string;
@@ -172,13 +173,15 @@ export const api = {
       notes?: string | null;
     };
   }) =>
-    request<{ savedCount: number; markedBy: string; message: string }>(
-      '/api/attendance/mark',
-      {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      }
-    ),
+    request<{
+      savedCount: number;
+      deletedCount: number;
+      markedBy: string;
+      message: string;
+    }>('/api/attendance/mark', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
 
   saveSessionMeta: (payload: {
     date: string;
@@ -196,12 +199,6 @@ export const api = {
     request<{ deleted: boolean }>('/api/attendance/entry', {
       method: 'DELETE',
       body: JSON.stringify({ playerId, date }),
-    }),
-
-  clearAttendanceForDate: (date: string) =>
-    request<{ deletedCount: number }>('/api/attendance/date', {
-      method: 'DELETE',
-      body: JSON.stringify({ date }),
     }),
 
   getBackups: () => request<{ backups: BackupEntry[] }>('/api/backups'),

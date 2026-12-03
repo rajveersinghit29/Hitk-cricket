@@ -92,10 +92,17 @@ const markAttendanceSchema = z.object({
         notes: z.string().trim().max(240).nullable().optional(),
       })
     )
-    .min(1, 'At least one attendance entry is required')
-    .max(500),
+    .max(500)
+    .default([]),
+  clearDates: z
+    .array(z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD'))
+    .max(500)
+    .default([]),
   sessionMeta: sessionMetaSchema.optional(),
-});
+}).refine(
+  (payload) => payload.entries.length > 0 || payload.clearDates.length > 0,
+  'At least one attendance change is required'
+);
 
 const deleteEntrySchema = z.object({
   playerId: z.number().int().positive(),
@@ -807,11 +814,11 @@ export function createApp(db: DatabaseContext, sessionSecret: string) {
         return;
       }
 
-      const { entries, sessionMeta } = parsed.data;
+      const { entries, clearDates, sessionMeta } = parsed.data;
       const adminId = req.admin!.id;
 
       try {
-        const savedCount = await runTransaction(db, async (tx) => {
+        const { savedCount, deletedCount } = await runTransaction(db, async (tx) => {
           if (sessionMeta) {
             await execWrite(
               tx,
@@ -833,6 +840,16 @@ export function createApp(db: DatabaseContext, sessionSecret: string) {
                 adminId,
               ]
             );
+          }
+
+          let deletedCount = 0;
+          for (const date of clearDates) {
+            const result = await execWrite(
+              tx,
+              'DELETE FROM AttendanceLogs WHERE date = ?',
+              [date]
+            );
+            deletedCount += result.rowsAffected;
           }
 
           let count = 0;
@@ -865,12 +882,13 @@ export function createApp(db: DatabaseContext, sessionSecret: string) {
             );
             count++;
           }
-          return count;
+          return { savedCount: count, deletedCount };
         });
 
         await persistSideEffects();
         res.json({
           savedCount,
+          deletedCount,
           markedBy: req.admin!.name,
           message: 'Attendance saved successfully',
         });

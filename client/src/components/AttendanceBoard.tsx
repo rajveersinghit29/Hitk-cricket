@@ -12,6 +12,7 @@ import { TableSkeleton } from './Skeletons';
 import { useToast } from './Toast';
 
 const DRAFT_STORAGE_KEY = 'hitk_attendance_draft_v1';
+const CLEAR_DATES_STORAGE_KEY = 'hitk_attendance_clear_dates_v1';
 
 interface AttendanceBoardProps {
   selectedWing: string;
@@ -72,6 +73,21 @@ export function AttendanceBoard({
       return {};
     }
   });
+  const [pendingClearDates, setPendingClearDates] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(CLEAR_DATES_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (date): date is string =>
+              typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  });
 
   useEffect(() => {
     try {
@@ -87,15 +103,27 @@ export function AttendanceBoard({
   }, [pendingDrafts]);
 
   useEffect(() => {
+    try {
+      if (pendingClearDates.length === 0) {
+        localStorage.removeItem(CLEAR_DATES_STORAGE_KEY);
+      } else {
+        localStorage.setItem(CLEAR_DATES_STORAGE_KEY, JSON.stringify(pendingClearDates));
+      }
+    } catch {
+      // ignore storage quota error
+    }
+  }, [pendingClearDates]);
+
+  useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (Object.keys(pendingDrafts).length > 0 || metaDirty) {
+      if (Object.keys(pendingDrafts).length > 0 || pendingClearDates.length > 0 || metaDirty) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [pendingDrafts, metaDirty]);
+  }, [pendingDrafts, pendingClearDates, metaDirty]);
 
   const loadSessionData = useCallback(async () => {
     setLoading(true);
@@ -154,8 +182,9 @@ export function AttendanceBoard({
 
   const commitMarks = async (
     entries: PendingDraftMark[],
-    includeSessionMeta = false
-  ): Promise<boolean> => {
+    includeSessionMeta = false,
+    clearDates: string[] = []
+  ): Promise<{ savedCount: number; deletedCount: number } | null> => {
     if (!admin) {
       setPendingDrafts((prev) => {
         const next = { ...prev };
@@ -164,19 +193,21 @@ export function AttendanceBoard({
         }
         return next;
       });
+      setPendingClearDates((prev) => Array.from(new Set([...prev, ...clearDates])));
       onRequireAuth();
       showToast(
         'Unlock Admin Mode to persist marks',
         'info',
-        'Your selection is safely staged locally.'
+        'Your changes are safely staged locally.'
       );
-      return false;
+      return null;
     }
 
     setSaving(true);
     try {
-      await api.markAttendance({
+      const result = await api.markAttendance({
         entries,
+        clearDates,
         sessionMeta: includeSessionMeta
           ? {
               date: selectedDate,
@@ -194,24 +225,37 @@ export function AttendanceBoard({
         }
         return next;
       });
+      setPendingClearDates((prev) => prev.filter((date) => !clearDates.includes(date)));
       const entriesByKey = new Map(
         entries.map((item) => [`${item.playerId}:${item.date}`, item])
       );
-      setRoster((prev) =>
-        prev.map((row) => {
-          const entry = entriesByKey.get(`${row.id}:${selectedDate}`);
-          return entry
+      setRoster((prev) => prev.flatMap((row) => {
+        const entry = entriesByKey.get(`${row.id}:${selectedDate}`);
+        const isSelectedDateCleared = clearDates.includes(selectedDate);
+        if (isSelectedDateCleared && (row.deleted_at || row.is_archived) && !entry) {
+          return [];
+        }
+        const baseRow = isSelectedDateCleared
+          ? { ...row, status: null, notes: null, marked_by: null, updated_at: null }
+          : row;
+        return [
+          entry
             ? {
-                ...row,
+                ...baseRow,
                 status: entry.status,
                 notes: entry.notes ?? null,
                 marked_by: admin.name,
               }
-            : row;
-        })
-      );
+            : baseRow,
+        ];
+      }));
       setMatrixMap((prev) => {
         const next = new Map(prev);
+        for (const date of clearDates) {
+          for (const player of matrixPlayers) {
+            next.delete(`${player.id}:${date}`);
+          }
+        }
         for (const item of entries) {
           if (matrixDates.includes(item.date)) {
             next.set(`${item.playerId}:${item.date}`, item.status);
@@ -220,8 +264,28 @@ export function AttendanceBoard({
         return next;
       });
       if (includeSessionMeta) setMetaDirty(false);
+      if (clearDates.length > 0) {
+        setRecentDates((prev) => {
+          const next = prev.filter((item) => !clearDates.includes(item.date));
+          for (const date of clearDates) {
+            const dateEntries = entries.filter((entry) => entry.date === date);
+            if (dateEntries.length === 0) continue;
+            const previous = prev.find((item) => item.date === date);
+            next.push({
+              date,
+              presentCount: dateEntries.filter((entry) => entry.status === 'Present').length,
+              totalCount: dateEntries.length,
+              title:
+                includeSessionMeta && date === selectedDate
+                  ? sessionTitle.trim() || 'Morning Net Practice & Bowling Drills'
+                  : previous?.title ?? null,
+            });
+          }
+          return next.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 20);
+        });
+      }
       onDataMutated();
-      return true;
+      return { savedCount: result.savedCount, deletedCount: result.deletedCount };
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onRequireAuth();
@@ -233,12 +297,13 @@ export function AttendanceBoard({
         }
         return next;
       });
+      setPendingClearDates((prev) => Array.from(new Set([...prev, ...clearDates])));
       showToast(
         err instanceof Error ? err.message : 'Failed to save attendance',
         'error',
         'Changes preserved in local draft for retry.'
       );
-      return false;
+      return null;
     } finally {
       setSaving(false);
     }
@@ -265,7 +330,13 @@ export function AttendanceBoard({
 
   const handleMarkAllUnmarkedPresent = () => {
     const targets = filteredRoster.filter(
-      (row) => !(pendingDrafts[`${row.id}:${selectedDate}`]?.status ?? row.status)
+      (row) =>
+        !row.is_archived &&
+        !row.deleted_at &&
+        !(
+          pendingDrafts[`${row.id}:${selectedDate}`]?.status ??
+          (pendingClearDates.includes(selectedDate) ? null : row.status)
+        )
     );
     if (targets.length === 0) {
       showToast('All visible players already have a status for this date', 'info');
@@ -326,43 +397,33 @@ export function AttendanceBoard({
     }
   };
 
-  const handleClearSelectedDate = async () => {
+  const handleClearSelectedDate = () => {
     if (!admin) {
       setClearDateDialogOpen(false);
       onRequireAuth();
       return;
     }
 
-    setSaving(true);
-    try {
-      const { deletedCount } = await api.clearAttendanceForDate(selectedDate);
-      setPendingDrafts((prev) =>
-        Object.fromEntries(
-          Object.entries(prev).filter(([key]) => !key.endsWith(`:${selectedDate}`))
-        )
-      );
-      setClearDateDialogOpen(false);
-      showToast(
-        'Attendance cleared',
-        'success',
-        `${deletedCount} ${deletedCount === 1 ? 'record' : 'records'} removed for ${selectedDate}`
-      );
-      onDataMutated();
-      if (viewMode === 'session') void loadSessionData();
-      else void loadMatrixData();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-      showToast(err instanceof Error ? err.message : 'Failed to clear attendance', 'error');
-    } finally {
-      setSaving(false);
-    }
+    setPendingClearDates((prev) =>
+      prev.includes(selectedDate) ? prev : [...prev, selectedDate]
+    );
+    setPendingDrafts((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).filter(([key]) => !key.endsWith(`:${selectedDate}`))
+      )
+    );
+    setClearDateDialogOpen(false);
+    showToast(
+      'Clear attendance staged',
+      'info',
+      `Submit Changes to clear all marks for ${selectedDate}.`
+    );
   };
 
   const handleMatrixCellClick = (player: Player, date: string) => {
     const key = `${player.id}:${date}`;
-    const current = pendingDrafts[key]?.status ?? matrixMap.get(key) ?? null;
+    const savedStatus = pendingClearDates.includes(date) ? null : matrixMap.get(key) ?? null;
+    const current = pendingDrafts[key]?.status ?? savedStatus;
     const nextStatus: AttendanceStatus =
       current === null
         ? 'Present'
@@ -372,7 +433,6 @@ export function AttendanceBoard({
             ? 'Excused'
             : 'Present';
 
-    const savedStatus = matrixMap.get(key) ?? null;
     setPendingDrafts((prev) => {
       const next = { ...prev };
       if (nextStatus === savedStatus) {
@@ -391,11 +451,16 @@ export function AttendanceBoard({
 
   const handleSyncPendingDrafts = async () => {
     const list = Object.values(pendingDrafts);
-    if (list.length === 0) return;
+    const clearDates = pendingClearDates;
+    if (list.length === 0 && clearDates.length === 0) return;
     const includeSessionMeta = viewMode === 'session';
-    const ok = await commitMarks(list, includeSessionMeta);
-    if (ok) {
-      showToast('Attendance submitted', 'success', `Saved ${list.length} attendance changes.`);
+    const result = await commitMarks(list, includeSessionMeta, clearDates);
+    if (result) {
+      showToast(
+        'Attendance submitted',
+        'success',
+        `Saved ${result.savedCount} marks and cleared ${result.deletedCount} existing marks.`
+      );
     }
   };
 
@@ -427,33 +492,43 @@ export function AttendanceBoard({
     let excused = 0;
     let unmarked = 0;
     for (const r of filteredRoster) {
-      const effective = pendingDrafts[`${r.id}:${selectedDate}`]?.status ?? r.status;
+      const effective =
+        pendingDrafts[`${r.id}:${selectedDate}`]?.status ??
+        (pendingClearDates.includes(selectedDate) ? null : r.status);
       if (effective === 'Present') present++;
       else if (effective === 'Absent') absent++;
       else if (effective === 'Excused') excused++;
       else unmarked++;
     }
     return { present, absent, excused, unmarked, total: filteredRoster.length };
-  }, [filteredRoster, pendingDrafts, selectedDate]);
+  }, [filteredRoster, pendingDrafts, pendingClearDates, selectedDate]);
 
   const pendingCount = Object.keys(pendingDrafts).length;
+  const pendingTotal = pendingCount + pendingClearDates.length;
 
   return (
     <div className="space-y-4">
-      {pendingCount > 0 && (
+      {pendingTotal > 0 && (
         <div className="rounded-[4px] border border-[#C6972C] bg-[#FDF7E7] dark:bg-[#2B2312] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <p className="text-sm font-bold text-[#785912] dark:text-amber-200">
-              {pendingCount} attendance {pendingCount === 1 ? 'change' : 'changes'} ready to submit
+              {pendingTotal} attendance {pendingTotal === 1 ? 'change' : 'changes'} ready to submit
             </p>
             <p className="text-xs text-[#92400E] dark:text-amber-400">
-              Changes are saved in this browser and will reach the database when submitted.
+              {pendingCount > 0 && `${pendingCount} mark${pendingCount === 1 ? '' : 's'}`}
+              {pendingCount > 0 && pendingClearDates.length > 0 && ' · '}
+              {pendingClearDates.length > 0 &&
+                `${pendingClearDates.length} date${pendingClearDates.length === 1 ? '' : 's'} to clear`}
+              {' — changes stay in this browser until submitted.'}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setPendingDrafts({})}
+              onClick={() => {
+                setPendingDrafts({});
+                setPendingClearDates([]);
+              }}
               className="rounded-[3px] border border-[#C6972C] px-3 py-1.5 text-xs font-semibold text-[#785912] dark:text-amber-300 hover:bg-[#F7EBC7] cursor-pointer"
             >
               Discard
@@ -714,7 +789,9 @@ export function AttendanceBoard({
             <div className="divide-y divide-[#ECE9E0] dark:divide-[#262D29]">
               {filteredRoster.map((row) => {
                 const staged = pendingDrafts[`${row.id}:${selectedDate}`];
-                const effectiveStatus = staged?.status ?? row.status;
+                const effectiveStatus =
+                  staged?.status ??
+                  (pendingClearDates.includes(selectedDate) ? null : row.status);
 
                 return (
                   <div
@@ -856,7 +933,9 @@ export function AttendanceBoard({
 
                     {matrixDates.map((d) => {
                       const key = `${player.id}:${d}`;
-                      const status = pendingDrafts[key]?.status ?? matrixMap.get(key) ?? null;
+                      const status =
+                        pendingDrafts[key]?.status ??
+                        (pendingClearDates.includes(d) ? null : matrixMap.get(key) ?? null);
                       const badge =
                         status === 'Present'
                           ? 'bg-[#1B4332] text-white'
@@ -905,8 +984,9 @@ export function AttendanceBoard({
               Clear attendance for {selectedDate}?
             </h3>
             <p className="mt-1.5 text-xs text-[#4D5851] dark:text-stone-400 leading-relaxed">
-              This removes all saved attendance marks and notes for this date and discards unsynced
-              drafts for this date. Players and session details will remain unchanged.
+              Clearing this date will be staged with your other changes. Any marks already staged
+              for this date will be removed; you can add new marks before submitting. Players and
+              session details will remain unchanged.
             </p>
 
             <div className="mt-5 flex items-center justify-end gap-2">

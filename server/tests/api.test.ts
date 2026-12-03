@@ -174,6 +174,7 @@ test('libSQL ACID schema, auth, atomic attendance, safe delete, and Excel export
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
+        clearDates: ['2026-12-02'],
         entries: [
           { playerId: createdPlayer.id, date: '2026-12-04', status: 'Present' },
           { playerId: 999999, date: '2026-12-04', status: 'Present' },
@@ -193,17 +194,51 @@ test('libSQL ACID schema, auth, atomic attendance, safe delete, and Excel export
     });
     assert.equal(clearUnauthenticated.status, 401);
 
-    const clearRes = await fetch(`${ctx.baseUrl}/api/attendance/date`, {
-      method: 'DELETE',
+    const clearAndMarkRes = await fetch(`${ctx.baseUrl}/api/attendance/mark`, {
+      method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ date: '2026-12-02' }),
+      body: JSON.stringify({
+        clearDates: ['2026-12-02'],
+        entries: [
+          { playerId: createdPlayer.id, date: '2026-12-02', status: 'Absent' },
+        ],
+      }),
     });
-    assert.equal(clearRes.status, 200);
-    const clearBody = (await clearRes.json()) as { deletedCount: number };
-    assert.equal(clearBody.deletedCount, 1);
+    assert.equal(clearAndMarkRes.status, 200);
+    const clearAndMarkBody = (await clearAndMarkRes.json()) as {
+      deletedCount: number;
+      savedCount: number;
+    };
+    assert.equal(clearAndMarkBody.deletedCount, 1);
+    assert.equal(clearAndMarkBody.savedCount, 1);
+
+    const reMarkedDateRes = await fetch(`${ctx.baseUrl}/api/attendance?date=2026-12-02`);
+    const reMarkedDate = (await reMarkedDateRes.json()) as {
+      roster: Array<{ id: number; status: string | null }>;
+    };
+    assert.equal(
+      reMarkedDate.roster.find((r) => r.id === createdPlayer.id)?.status,
+      'Absent'
+    );
+
+    const clearOnlyRes = await fetch(`${ctx.baseUrl}/api/attendance/mark`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ entries: [], clearDates: ['2026-12-02'] }),
+    });
+    assert.equal(clearOnlyRes.status, 200);
+    const clearOnlyBody = (await clearOnlyRes.json()) as {
+      deletedCount: number;
+      savedCount: number;
+    };
+    assert.equal(clearOnlyBody.deletedCount, 1);
+    assert.equal(clearOnlyBody.savedCount, 0);
 
     const clearedDateRes = await fetch(`${ctx.baseUrl}/api/attendance?date=2026-12-02`);
     const clearedDate = (await clearedDateRes.json()) as {
